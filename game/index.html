@@ -1,0 +1,225 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Emberfall Banner — Turn-Based Tactics</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#14100d;color:#f3e7d3;font-family:Georgia,serif}
+header{display:flex;justify-content:space-between;align-items:center;padding:10px 18px;background:linear-gradient(90deg,#2b1a12,#4a2415,#2b1a12);border-bottom:3px solid #c98a3d}
+h1{margin:0;font-size:26px;letter-spacing:2px;color:#ffd98a}h1 small{display:block;font-size:11px;letter-spacing:4px;color:#d8b98a}
+#wrap{display:flex;gap:14px;padding:14px;max-width:1280px;margin:auto}
+#board{flex:0 0 auto;background:#241a12;padding:10px;border:2px solid #8a5a2b;border-radius:12px;box-shadow:0 10px 30px #000}
+canvas{display:block;border-radius:8px;cursor:pointer}
+#side{flex:1;min-width:260px;display:flex;flex-direction:column;gap:10px}
+.card{background:#241a12;border:1.5px solid #8a5a2b;border-radius:10px;padding:10px 12px}
+.card h3{margin:0 0 6px;color:#ffd98a;font-size:15px;letter-spacing:1px}
+button{background:#7a3b16;color:#ffe9c4;border:1.5px solid #e0a458;border-radius:8px;padding:8px 14px;font-family:inherit;font-size:15px;cursor:pointer}
+button:hover{background:#9a4d1d}button:disabled{opacity:.45;cursor:default}
+#turnbar{display:flex;gap:6px;flex-wrap:wrap}.pip{padding:3px 8px;border-radius:12px;font-size:12px;background:#3a2a1a;border:1px solid #8a5a2b}
+.pip.now{background:#c98a3d;color:#1c1208;font-weight:bold}.pip.foe{border-color:#a33;color:#f0b0a0}.pip.done{opacity:.4;text-decoration:line-through}
+#log{height:150px;overflow:auto;font-size:13px;line-height:1.45}#log div{border-bottom:1px dotted #5a4028;padding:2px 0}
+.hpbar{height:10px;background:#3a1512;border-radius:5px;overflow:hidden}.hpbar i{display:block;height:100%;background:linear-gradient(90deg,#7ec850,#b7e07a)}
+.legend{font-size:12.5px;line-height:1.7}.sw{display:inline-block;width:14px;height:14px;border-radius:3px;vertical-align:-2px;margin-right:5px;border:1px solid #000}
+#overlay{position:fixed;inset:0;background:rgba(10,6,4,.82);display:none;align-items:center;justify-content:center;z-index:9}
+#overlay .box{background:#2b1d12;border:3px solid #c98a3d;border-radius:16px;padding:34px 44px;text-align:center;max-width:560px}
+#overlay h2{color:#ffd98a;font-size:36px;margin:0 0 10px}
+kbd{background:#3a2a1a;border:1px solid #8a5a2b;border-radius:4px;padding:0 5px;font-size:12px}
+</style></head><body>
+<header><h1>EMBERFALL BANNER<small>TURN-BASED TACTICS OF THE ASHEN MARCHES</small></h1>
+<div id="battleInfo" style="text-align:right;font-size:15px"></div></header>
+<div id="wrap">
+<div id="board"><canvas id="cv" width="720" height="576"></canvas></div>
+<div id="side">
+<div class="card"><h3>⚔ Turn Order</h3><div id="turnbar"></div>
+<div style="margin-top:8px;display:flex;gap:8px"><button id="endBtn">End Unit Turn (E)</button><button id="abilityBtn">Ability (Q)</button><button id="waitBtn">Wait (W)</button></div></div>
+<div class="card" id="unitCard"><h3>Unit</h3><div id="unitInfo">Select a unit.</div></div>
+<div class="card"><h3>🎯 Forecast</h3><div id="forecast">Hover a target in range to preview damage, hit chance and counterattack.</div></div>
+<div class="card"><h3>📜 Battle Log</h3><div id="log"></div></div>
+<div class="card legend"><h3>Terrain &amp; Controls</h3>
+<span class="sw" style="background:#5d7a3a"></span>Plain · <span class="sw" style="background:#2e5d33"></span>Forest: +20% evade, move cost 2<br>
+<span class="sw" style="background:#9a7b4f"></span>Hill: +2 damage, +10% hit · <span class="sw" style="background:#6b6f78"></span>Ruins: cover −3 damage taken<br>
+<span class="sw" style="background:#2b5d8a"></span>River: impassable except bridges<br>
+Click unit → blue tiles move, red tiles attack. <kbd>←↑↓→</kbd> cursor, <kbd>Enter</kbd> confirm, <kbd>Tab</kbd> next unit, <kbd>Q</kbd> ability, <kbd>E</kbd> end turn, <kbd>Esc</kbd> cancel.</div>
+</div></div>
+<div id="overlay"><div class="box"><h2 id="ovTitle"></h2><p id="ovText"></p><button id="ovBtn">Continue</button></div></div>
+<script>
+"use strict";
+const W=10,H=8,T=72,cv=document.getElementById('cv'),ctx=cv.getContext('2d');
+const TER={'.':{name:'Plain',cost:1,c:'#5d7a3a'},'F':{name:'Forest',cost:2,c:'#2e5d33',evade:20},'^':{name:'Hill',cost:2,c:'#9a7b4f',atk:2,hit:10},'R':{name:'Ruins (cover)',cost:1,c:'#6b6f78',cover:3},'~':{name:'River',cost:99,c:'#2b5d8a'},'=':{name:'Bridge',cost:1,c:'#8a6a42'}};
+const MAPS=[
+{name:'Battle I — Ford of Cinders',rows:['..F....F..','.F..~~..^.','....~~.F..','..R.==....','....~~..R.','.F..~~....','..^....F..','....F.....']},
+{name:'Battle II — Ruins of Vael',rows:['F..R....^.','..F...R...','.R..FF....','....~~..F.','.^..==.R..','....~~....','F...R...F.','..^....R..']},
+{name:'Battle III — The Ember Throne',rows:['^.F....F.^','..R.~~.R..','....~~....','F...==...F','..R.~~.R..','....~~....','.F......F.','^..R..R..^']}];
+const CLASSES={
+Knight:{icon:'♞',hp:34,atk:11,def:5,mov:4,rng:1,hit:90,ab:'Shield Wall: +6 DEF until next turn'},
+Archer:{icon:'🏹',hp:24,atk:10,def:2,mov:4,rng:3,hit:85,ab:'Piercing Shot: ignores cover & DEF'},
+Mage:{icon:'✦',hp:22,atk:13,def:1,mov:3,rng:2,hit:80,ab:'Ember Nova: hits target + adjacent foes'},
+Cleric:{icon:'✚',hp:26,atk:7,def:3,mov:4,rng:2,hit:85,ab:'Mend: heal an ally for 14'},
+Rogue:{icon:'🗡',hp:26,atk:12,def:2,mov:6,rng:1,hit:95,ab:'Shadowstep: move again after acting'},
+Brute:{icon:'♜',hp:40,atk:13,def:4,mov:3,rng:1,hit:80},
+Hexer:{icon:'☾',hp:24,atk:12,def:1,mov:3,rng:3,hit:80},
+Raider:{icon:'♟',hp:28,atk:10,def:2,mov:5,rng:1,hit:88},
+Warlord:{icon:'♛',hp:58,atk:16,def:6,mov:4,rng:1,hit:88}};
+let battle=0,units=[],order=[],turnIdx=0,round=1,sel=null,reach=new Map(),cursor={x:0,y:0},busy=false,over=false,seed=7;
+function rnd(){seed=(seed*1103515245+12345)%2147483648;return seed/2147483648}
+const $=id=>document.getElementById(id);
+function log(m){const d=document.createElement('div');d.innerHTML=m;$('log').prepend(d)}
+function mk(cls,name,side,x,y,lv){const c=CLASSES[cls];return{cls,name,side,x,y,lv:lv||1,hp:c.hp+(lv? (lv-1)*4:0),maxhp:c.hp+(lv?(lv-1)*4:0),atk:c.atk+(lv?lv-1:0),def:c.def,mov:c.mov,rng:c.rng,hit:c.hit,icon:c.icon,acted:false,moved:false,shield:0,xp:0,alive:true}}
+function setup(b){
+ battle=b;round=1;over=false;sel=null;units=[];
+ const lv=b+1;
+ units.push(mk('Knight','Ser Brann','P',1,6,lv),mk('Archer','Lyra','P',0,7,lv),mk('Mage','Odric','P',2,7,lv),mk('Cleric','Mira','P',1,7,lv),mk('Rogue','Fen','P',3,6,lv));
+ if(b===0)units.push(mk('Raider','Ash Raider','E',8,1),mk('Raider','Ash Raider','E',7,2),mk('Hexer','Cinder Hexer','E',9,0),mk('Brute','Ember Brute','E',8,3));
+ if(b===1)units.push(mk('Raider','Vael Raider','E',8,1),mk('Hexer','Vael Hexer','E',9,2),mk('Brute','Vael Brute','E',7,3),mk('Raider','Vael Raider','E',9,5),mk('Hexer','Vael Hexer','E',8,6));
+ if(b===2)units.push(mk('Warlord','MALACHAR, Ember Warlord','E',8,3),mk('Brute','Throne Brute','E',7,2),mk('Brute','Throne Brute','E',7,5),mk('Hexer','Throne Hexer','E',9,1),mk('Hexer','Throne Hexer','E',9,6),mk('Raider','Throne Raider','E',6,4));
+ order=[...units].sort((a,b2)=>(b2.mov-a.mov)||(a.side==='P'?-1:1));turnIdx=0;
+ units.forEach(u=>{u.acted=false;u.moved=false});
+ $('battleInfo').innerHTML='<b>'+MAPS[b].name+'</b><br>Round '+round+' · Defeat all foes';
+ $('log').innerHTML='';log('⚔ <b>'+MAPS[b].name+'</b> — your banner advances!');
+ startTurn();
+}
+function cur(){return order[turnIdx]}
+function tile(x,y){return MAPS[battle].rows[y][x]}
+function unitAt(x,y){return units.find(u=>u.alive&&u.x===x&&u.y===y)}
+function dist(a,b){return Math.abs(a.x-b.x)+Math.abs(a.y-b.y)}
+function computeReach(u){
+ reach=new Map();const key=(x,y)=>x+','+y;const q=[[u.x,u.y,0]];reach.set(key(u.x,u.y),0);
+ while(q.length){const[x,y,c]=q.shift();
+  for(const[dx,dy]of[[1,0],[-1,0],[0,1],[0,-1]]){const nx=x+dx,ny=y+dy;if(nx<0||ny<0||nx>=W||ny>=H)continue;
+   const t=TER[tile(nx,ny)];if(t.cost>10)continue;const occ=unitAt(nx,ny);if(occ&&occ!==u&&occ.side!==u.side)continue;
+   const nc=c+t.cost;if(nc>u.mov)continue;const k=key(nx,ny);if(reach.has(k)&&reach.get(k)<=nc)continue;reach.set(k,nc);q.push([nx,ny,nc]);}}
+ for(const k of[...reach.keys()]){const[x,y]=k.split(',').map(Number);const occ=unitAt(x,y);if(occ&&occ!==u)reach.delete(k)}
+}
+function targets(u){return units.filter(v=>v.alive&&v.side!==u.side&&dist(u,v)<=u.rng&&dist(u,v)>=1)}
+function forecast(a,d,pierce){
+ const tt=TER[tile(a.x,a.y)],dt=TER[tile(d.x,d.y)];
+ let dmg=Math.max(1,a.atk+(tt.atk||0)-(pierce?0:d.def+d.shield)-(pierce?0:(dt.cover||0)));
+ let hit=Math.min(100,Math.max(5,a.hit+(tt.hit||0)-(dt.evade||0)));
+ let counter=null;
+ if(d.alive&&dist(a,d)<=d.rng)counter={dmg:Math.max(1,d.atk-a.def-a.shield-(TER[tile(a.x,a.y)].cover||0)),hit:Math.min(100,Math.max(5,d.hit-(TER[tile(a.x,a.y)].evade||0)))};
+ return{dmg,hit,counter};
+}
+function draw(){
+ ctx.clearRect(0,0,720,576);
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++){const t=TER[tile(x,y)];ctx.fillStyle=t.c;ctx.fillRect(x*T,y*T,T,T);
+  ctx.strokeStyle='rgba(0,0,0,.35)';ctx.strokeRect(x*T+.5,y*T+.5,T-1,T-1);
+  ctx.font='26px serif';ctx.textAlign='center';
+  if(tile(x,y)==='F'){ctx.fillText('🌲',x*T+20,y*T+34);ctx.fillText('🌲',x*T+50,y*T+56)}
+  if(tile(x,y)==='^')ctx.fillText('⛰',x*T+36,y*T+48);
+  if(tile(x,y)==='R')ctx.fillText('🏛',x*T+36,y*T+48);
+  if(tile(x,y)==='~'){ctx.strokeStyle='rgba(255,255,255,.5)';ctx.beginPath();ctx.moveTo(x*T+8,y*T+30);ctx.quadraticCurveTo(x*T+36,y*T+18,x*T+64,y*T+30);ctx.stroke()}
+  if(tile(x,y)==='='){ctx.fillStyle='#a87f52';ctx.fillRect(x*T,y*T+18,T,36)}}
+ if(sel&&sel.side==='P'&&!sel.moved){ctx.fillStyle='rgba(80,160,255,.45)';for(const k of reach.keys()){const[x,y]=k.split(',').map(Number);ctx.fillRect(x*T+3,y*T+3,T-6,T-6)}}
+ if(sel&&sel.side==='P'&&!sel.acted){ctx.fillStyle='rgba(255,70,50,.45)';for(const v of targets(sel))ctx.fillRect(v.x*T+3,v.y*T+3,T-6,T-6)}
+ ctx.strokeStyle='#ffd98a';ctx.lineWidth=3;ctx.strokeRect(cursor.x*T+2,cursor.y*T+2,T-4,T-4);ctx.lineWidth=1;
+ for(const u of units){if(!u.alive)continue;const cx=u.x*T+36,cy=u.y*T+36;
+  if(u===cur()){ctx.strokeStyle='#ffe27a';ctx.lineWidth=4;ctx.beginPath();ctx.arc(cx,cy,30,0,7);ctx.stroke();ctx.lineWidth=1}
+  ctx.fillStyle=u.side==='P'?'#2456a8':'#8a2222';ctx.beginPath();ctx.arc(cx,cy,26,0,7);ctx.fill();
+  ctx.strokeStyle=u.acted?'#555':'#ffd98a';ctx.lineWidth=2.5;ctx.stroke();ctx.lineWidth=1;
+  ctx.font='30px serif';ctx.textAlign='center';ctx.fillStyle='#fff';ctx.fillText(u.icon,cx,cy+4);
+  ctx.font='bold 11px Georgia';ctx.fillText(u.cls,cx,cy+22);
+  ctx.fillStyle='#300';ctx.fillRect(cx-26,cy+27,52,7);ctx.fillStyle=u.hp/u.maxhp>.35?'#7ec850':'#e0483a';ctx.fillRect(cx-26,cy+27,52*u.hp/u.maxhp,7);
+  ctx.fillStyle='#fff';ctx.font='bold 11px Georgia';ctx.fillText(u.hp+'/'+u.maxhp,cx,cy+33);}
+ renderSide();
+}
+function renderSide(){
+ $('turnbar').innerHTML=order.map((u,i)=>'<span class="pip '+(u.side==='E'?'foe ':'')+(i===turnIdx?'now ':'')+((u.acted||!u.alive)?'done':'')+'">'+u.icon+' '+u.name.split(',')[0]+'</span>').join('');
+ const u=sel||cur();
+ if(u){$('unitInfo').innerHTML='<b style="font-size:17px">'+u.icon+' '+u.name+'</b> · '+u.cls+' Lv'+u.lv+(u.side==='E'?' (foe)':'')+
+ '<div class="hpbar"><i style="width:'+(100*u.hp/u.maxhp)+'%"></i></div>HP '+u.hp+'/'+u.maxhp+' · ATK '+u.atk+' · DEF '+(u.def+u.shield)+' · MOV '+u.mov+' · RNG '+u.rng+' · HIT '+u.hit+'%<br>Terrain: '+TER[tile(u.x,u.y)].name+(CLASSES[u.cls].ab?'<br><i>'+CLASSES[u.cls].ab+'</i>':'');}
+ $('abilityBtn').disabled=!(cur()&&cur().side==='P'&&!cur().acted&&CLASSES[cur().cls].ab);
+ $('endBtn').disabled=$('waitBtn').disabled=!(cur()&&cur().side==='P')||busy;
+}
+function startTurn(){
+ if(over)return;
+ let guard=0;
+ while(guard++<50){const u=cur();if(!u||!u.alive||u.acted){advance();continue}break}
+ const u=cur();if(!u)return;
+ u.shield=0;sel=u;cursor={x:u.x,y:u.y};computeReach(u);draw();
+ if(u.side==='E'&&!over){busy=true;setTimeout(()=>enemyAct(u),650)}
+}
+function advance(){
+ turnIdx++;
+ if(turnIdx>=order.length){turnIdx=0;round++;units.forEach(u=>{u.acted=false;u.moved=false});
+  order=[...units.filter(u=>u.alive)].sort((a,b)=>(b.mov-a.mov)||(a.side==='P'?-1:1));
+  $('battleInfo').innerHTML='<b>'+MAPS[battle].name+'</b><br>Round '+round+' · Defeat all foes';log('— Round '+round+' —');}
+}
+function endUnit(u){u.acted=true;busy=false;checkEnd();if(!over){advance();startTurn()}draw()}
+function strike(a,d,pierce){
+ const f=forecast(a,d,pierce);
+ if(rnd()*100<f.hit){d.hp-=f.dmg;log(a.icon+' <b>'+a.name+'</b> hits '+d.name+' for <b>'+f.dmg+'</b> ('+f.hit+'% hit)'+(d.hp<=0?' — <b>defeated!</b>':''));if(a.side==='P')a.xp+=d.hp<=0?40:15}
+ else log(a.icon+' <b>'+a.name+'</b> misses '+d.name+' ('+f.hit+'% hit)');
+ if(d.hp<=0){d.alive=false;d.hp=0;return}
+ if(f.counter&&a.alive){if(rnd()*100<f.counter.hit){a.hp-=f.counter.dmg;log('↩ '+d.name+' counterattacks for <b>'+f.counter.dmg+'</b>'+(a.hp<=0?' — <b>'+a.name+' falls!</b>':''));if(a.hp<=0){a.alive=false;a.hp=0}}
+  else log('↩ '+d.name+' counterattack misses')}
+}
+function checkEnd(){
+ const foes=units.some(u=>u.alive&&u.side==='E'),hero=units.some(u=>u.alive&&u.side==='P');
+ if(!foes&&!over){over=true;const xp=units.filter(u=>u.side==='P').reduce((s,u)=>s+u.xp,0);
+  showOv(battle===2?'🏆 VICTORY — THE BANNER ENDURES':'⚔ Battle Won!',(battle===2?'Malachar falls and the Ember Throne cools. The Ashen Marches are free — campaign complete in '+round+' rounds.':'The ford is yours. Party XP earned: '+xp+'. Wounds mend, levels rise, the march continues.'),battle===2?'Play Again':'Next Battle →',()=>setup(battle===2?0:battle+1));}
+ else if(!hero&&!over){over=true;showOv('☠ DEFEAT','The banner falls in the ash. Regroup and try the battle again.','Retry Battle',()=>setup(battle));}
+}
+function showOv(t,x,btn,fn){$('ovTitle').textContent=t;$('ovText').textContent=x;$('ovBtn').textContent=btn;$('overlay').style.display='flex';$('ovBtn').onclick=()=>{$('overlay').style.display='none';fn()}}
+function enemyAct(u){
+ if(over||!u.alive){endUnit(u);return}
+ const heroes=units.filter(v=>v.alive&&v.side==='P');
+ // choose reachable tile minimizing distance to nearest hero, preferring cover/forest
+ computeReach(u);let best={x:u.x,y:u.y},bs=1e9;
+ for(const k of reach.keys()){const[x,y]=k.split(',').map(Number);
+  const dmin=Math.min(...heroes.map(h=>Math.abs(h.x-x)+Math.abs(h.y-y)));
+  const inRange=heroes.some(h=>Math.abs(h.x-x)+Math.abs(h.y-y)<=u.rng)?0:100;
+  const terr=TER[tile(x,y)];const bonus=(terr.evade?3:0)+(terr.cover?3:0)+(terr.atk?2:0);
+  const s=inRange+dmin*4-bonus;if(s<bs){bs=s;best={x,y}}}
+ u.x=best.x;u.y=best.y;u.moved=true;sel=u;draw();
+ setTimeout(()=>{const ts=targets(u);
+  if(ts.length){ts.sort((a,b)=>a.hp-b.hp);strike(u,ts[0])}
+  else log(u.icon+' '+u.name+' advances through the '+TER[tile(u.x,u.y)].name.toLowerCase()+'.');
+  draw();setTimeout(()=>endUnit(u),450)},500);
+}
+function ability(u){
+ if(u.cls==='Knight'){u.shield=6;log('🛡 '+u.name+' raises Shield Wall (+6 DEF)');endUnit(u)}
+ else if(u.cls==='Rogue'){u.moved=false;computeReach(u);log('🌑 '+u.name+' shadowsteps — move again, then end turn');u.acted=true;draw();renderSide()}
+ else{log('🎯 '+u.name+': click a highlighted target for '+CLASSES[u.cls].ab.split(':')[0]+'.');u.usingAbility=true;draw()}
+}
+function clickTile(x,y){
+ if(busy||over)return;cursor={x,y};const u=cur();if(!u||u.side!=='P'){draw();return}
+ const occ=unitAt(x,y);
+ if(u.usingAbility){
+   if(u.cls==='Cleric'&&occ&&occ.side==='P'&&dist(u,occ)<=2){occ.hp=Math.min(occ.maxhp,occ.hp+14);log('✚ '+u.name+' mends '+occ.name+' +14 HP');u.usingAbility=false;endUnit(u);return}
+   if(occ&&occ.side==='E'&&dist(u,occ)<=u.rng){
+     if(u.cls==='Mage'){strike(u,occ);units.filter(v=>v.alive&&v.side==='E'&&v!==occ&&dist(v,occ)===1).forEach(v=>{v.hp-=6;log('🔥 Ember Nova splashes '+v.name+' for 6');if(v.hp<=0){v.alive=false;v.hp=0}})}
+     else strike(u,occ,true);
+     u.usingAbility=false;endUnit(u);return}
+   u.usingAbility=false;draw();return}
+ if(occ&&occ.side==='E'&&!u.acted&&dist(u,occ)<=u.rng){strike(u,occ);endUnit(u);return}
+ if(!u.moved&&reach.has(x+','+y)){u.x=x;u.y=y;u.moved=true;computeReach(u);log(u.icon+' '+u.name+' moves to '+TER[tile(x,y)].name+'.');draw();return}
+ if(occ){sel=occ;draw();return}
+ draw();
+}
+cv.addEventListener('click',e=>{const r=cv.getBoundingClientRect();clickTile(Math.floor((e.clientX-r.left)/T),Math.floor((e.clientY-r.top)/T))});
+cv.addEventListener('mousemove',e=>{const r=cv.getBoundingClientRect();const x=Math.floor((e.clientX-r.left)/T),y=Math.floor((e.clientY-r.top)/T);
+ const u=cur(),occ=unitAt(x,y);
+ if(u&&u.side==='P'&&occ&&occ.side==='E'&&dist(u,occ)<=u.rng){const f=forecast(u,occ,u.usingAbility&&u.cls==='Archer');
+  $('forecast').innerHTML='<b>'+u.name+' → '+occ.name+'</b><br>Damage <b>'+f.dmg+'</b> · Hit <b>'+f.hit+'%</b>'+(f.counter?'<br>Counter: '+f.counter.dmg+' dmg · '+f.counter.hit+'% hit':'<br>No counterattack')+'<br>Target HP '+occ.hp+'/'+occ.maxhp+' on '+TER[tile(occ.x,occ.y)].name;}
+});
+$('endBtn').onclick=()=>{if(cur()&&cur().side==='P')endUnit(cur())};
+$('waitBtn').onclick=()=>{const u=cur();if(u&&u.side==='P'){log(u.icon+' '+u.name+' waits.');endUnit(u)}};
+$('abilityBtn').onclick=()=>{const u=cur();if(u&&u.side==='P'&&!u.acted)ability(u)};
+document.addEventListener('keydown',e=>{
+ if(e.key.startsWith('Arrow')){e.preventDefault();cursor.x=Math.max(0,Math.min(W-1,cursor.x+(e.key==='ArrowRight'?1:e.key==='ArrowLeft'?-1:0)));cursor.y=Math.max(0,Math.min(H-1,cursor.y+(e.key==='ArrowDown'?1:e.key==='ArrowUp'?-1:0)));draw()}
+ else if(e.key==='Enter')clickTile(cursor.x,cursor.y);
+ else if(e.key==='Tab'){e.preventDefault();const ps=units.filter(u=>u.alive&&u.side==='P');sel=ps[(ps.indexOf(sel)+1)%ps.length];cursor={x:sel.x,y:sel.y};draw()}
+ else if(e.key==='e'||e.key==='E')$('endBtn').click();
+ else if(e.key==='w'||e.key==='W')$('waitBtn').click();
+ else if(e.key==='q'||e.key==='Q')$('abilityBtn').click();
+ else if(e.key==='Escape'){const u=cur();if(u)u.usingAbility=false;draw()}
+});
+// deterministic screenshot states
+const shot=new URLSearchParams(location.search).get('shot');
+setup(0);
+if(shot==='2'){ // mage nova forecast scene
+ const m=units.find(u=>u.cls==='Mage');m.x=6;m.y=3;const h=units.find(u=>u.cls==='Hexer');h.x=8;h.y=3;
+ order=[m,...order.filter(u=>u!==m)];turnIdx=0;sel=m;m.usingAbility=true;computeReach(m);
+ $('forecast').innerHTML='<b>Odric → Cinder Hexer</b><br>Ember Nova damage <b>12</b> · Hit <b>80%</b><br>+6 splash to adjacent foes<br>Target HP 24/24 on Plain';
+ log('🔥 Odric channels Ember Nova…');draw();}
+if(shot==='3'){setup(2);const k=units.find(u=>u.cls==='Knight');k.x=5;k.y=4;order=[k,...order.filter(u=>u!==k)];turnIdx=0;sel=k;computeReach(k);log('♛ MALACHAR awaits beyond the bridge…');draw()}
+if(shot==='4'){setup(2);units.filter(u=>u.side==='E').forEach(u=>u.alive=false);draw();checkEnd()}
+if(shot==='1'){const r=units.find(u=>u.cls==='Rogue');order=[r,...order.filter(u=>u!==r)];turnIdx=0;sel=r;computeReach(r);draw()}
+</script></body></html>
