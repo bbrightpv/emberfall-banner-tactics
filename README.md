@@ -8,6 +8,8 @@ Emberfall Banner: an original turn-based tactics game in one static page. Lead f
 heroes — Knight, Archer, Mage, Cleric and Rogue — across three ash-scarred
 battlefields, from the Ford of Cinders to the Ember Throne of Malachar the Warlord.
 
+Playable offline with mouse or keyboard; no account, network, or payment is required.
+
 ## The game
 
 - **Grid & movement:** 10×8 battlefield, BFS movement ranges shown in blue, attack
